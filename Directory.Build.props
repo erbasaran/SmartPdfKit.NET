@@ -1,21 +1,39 @@
 <Project>
   <PropertyGroup>
+    <!-- Language & Compiler Strictness -->
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <!-- Suppress NuGet vulnerability warnings as errors to allow ImageSharp 2.1.9 usage -->
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904;NU5104</WarningsNotAsErrors>
-    <NoWarn>$(NoWarn);NU1901;NU1902;NU1903;NU1904;NU5104;NU1507</NoWarn>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+
+    <!-- Enforce NuGet Security Auditing (Direct + Transitive, all severities) -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
+
+    <!-- Shared NuGet Package Metadata (only library projects opt in via IsPackable=true) -->
+    <IsPackable>false</IsPackable>
+    <Authors>Ramazan Erbasaran</Authors>
+    <Copyright>Copyright © 2026 Ramazan Erbasaran</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/erbasaran/SmartPdfKit.NET</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/erbasaran/SmartPdfKit.NET</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
 
-  <!-- Generate XML documentation file for libraries only (exclude tests and sample) -->
+  <!-- Library projects: XML docs, symbol packages, and API/package compatibility validation -->
   <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests')) And !$(MSBuildProjectName.EndsWith('.Sample'))">
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <!-- Warn about missing XML documentation, but we will make sure to document all public APIs -->
-    <NoWarn>$(NoWarn)</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
-  <!-- For Test and Sample projects, suppress missing XML documentation warnings -->
+  <!-- Test and Sample projects: relax missing XML documentation warnings -->
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests')) Or $(MSBuildProjectName.EndsWith('.Sample'))">
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591;1573</NoWarn>

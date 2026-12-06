@@ -53,7 +53,7 @@ sudo apt-get update && sudo apt-get install -y \
 If you are containerizing your C# application using .NET 8.0, 9.0, or 10.0, use the following template for your `Dockerfile`:
 
 ```dockerfile
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
 EXPOSE 8080
 
@@ -66,7 +66,7 @@ RUN apt-get update && apt-get install -y \
     tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 # (Standard Build Steps...)
 ```
 
@@ -76,11 +76,11 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 
 To prevent restrictive **AGPL licensing constraints** (associated with libraries like iText), SmartPdfKit uses only highly permissive **MIT** and **Apache 2.0** licensed dependencies:
 
-1. **PDFsharp (6.1.1+)** [MIT]: Core PDF syntax and page structural operations.
-2. **UglyToad.PdfPig (1.7.0+)** [MIT]: High-accuracy text layout extraction.
-3. **Docnet.Core (2.3.1+)** [MIT]: Multi-platform PDFium rendering wrapper.
-4. **SkiaSharp (4.148.0+)** [MIT]: High-performance cross-platform 2D graphics and image processing by Google. *(Ensures 100% free and open-source compliance without any commercial licensing risks)*.
-5. **Tesseract (5.2.0+)** [Apache 2.0]: .NET Tesseract OCR engine wrapper.
+1. **PDFsharp (6.2.4)** [MIT]: Core PDF syntax and page structural operations. *(Pinned to the final MIT-licensed release; 6.5.0+ switched to AGPL-3.0 / commercial dual-licensing).*
+2. **PdfPig (0.1.16+)** [Apache 2.0]: Official stable `UglyToad.PdfPig` package for high-accuracy text layout extraction.
+3. **Docnet.Core (2.6.0+)** [MIT]: Multi-platform PDFium rendering wrapper.
+4. **SkiaSharp (4.159.0+)** [MIT]: High-performance cross-platform 2D graphics and image processing. *(Ensures 100% free and open-source compliance without any commercial licensing risks).*
+5. **TesseractOCR (5.5.4)** [Apache 2.0]: Actively maintained .NET wrapper for Tesseract 5.5 / Leptonica 1.87 OCR engine.
 
 ---
 

@@ -6,12 +6,14 @@ using System.Threading.Tasks;
 using SmartPdfKit.Exceptions;
 using SmartPdfKit.Interfaces;
 using SmartPdfKit.Models;
-using Tesseract;
+using TesseractOCR;
+using TesseractOCR.Enums;
+using TesseractOCR.Renderers;
 
 namespace SmartPdfKit.Infrastructure.Ocr
 {
 	/// <summary>
-	/// Implements <see cref="IOcrProvider"/> using CharlesW Tesseract OCR engine.
+	/// Implements <see cref="IOcrProvider"/> using the Tesseract OCR engine.
 	/// </summary>
 	public class TesseractOcrProvider : IOcrProvider
 	{
@@ -63,10 +65,10 @@ namespace SmartPdfKit.Infrastructure.Ocr
 						throw new PdfOcrException($"Tessdata directory not found at: '{tessdataPath}'. Please download the relevant language files (.traineddata) from https://github.com/tesseract-ocr/tessdata_best and place them in that folder.");
 					}
 
-					TesseractEngine engine;
+					Engine engine;
 					try
 					{
-						engine = new TesseractEngine(tessdataPath, options.Language, EngineMode.Default);
+						engine = new Engine(tessdataPath, options.Language, EngineMode.Default);
 					}
 					catch (Exception ex)
 					{
@@ -87,12 +89,12 @@ namespace SmartPdfKit.Infrastructure.Ocr
 								using (imgStream)
 								{
 									byte[] bytes = Helpers.StreamHelpers.StreamToBytes(imgStream);
-									using (var pix = Pix.LoadFromMemory(bytes))
+									using (var pix = TesseractOCR.Pix.Image.LoadFromMemory(bytes))
 									{
 										using (var page = engine.Process(pix))
 										{
-											textBuilder.AppendLine(page.GetText());
-											totalConfidence += page.GetMeanConfidence();
+											textBuilder.AppendLine(page.Text);
+											totalConfidence += page.MeanConfidence;
 											pageCount++;
 										}
 									}
@@ -112,7 +114,7 @@ namespace SmartPdfKit.Infrastructure.Ocr
 
 							try
 							{
-								using (var renderer = ResultRenderer.CreatePdfRenderer(tempPathWithoutExt, tessdataPath, false))
+								using (var renderer = Result.CreatePdfRenderer(tempPathWithoutExt, tessdataPath, false))
 								{
 									using (renderer.BeginDocument("Searchable PDF"))
 									{
@@ -122,14 +124,17 @@ namespace SmartPdfKit.Infrastructure.Ocr
 											using (imgStream)
 											{
 												byte[] bytes = Helpers.StreamHelpers.StreamToBytes(imgStream);
-												using (var pix = Pix.LoadFromMemory(bytes))
+												using (var pix = TesseractOCR.Pix.Image.LoadFromMemory(bytes))
 												{
 													using (var page = engine.Process(pix))
 													{
-														textBuilder.AppendLine(page.GetText());
-														totalConfidence += page.GetMeanConfidence();
+														textBuilder.AppendLine(page.Text);
+														totalConfidence += page.MeanConfidence;
 														pageCount++;
-														renderer.AddPage(page);
+														if (!renderer.AddPage(page))
+														{
+															throw new PdfOcrException("Failed to add OCR page to the searchable PDF renderer.");
+														}
 													}
 												}
 											}
@@ -144,7 +149,7 @@ namespace SmartPdfKit.Infrastructure.Ocr
 								float confidence = pageCount > 0 ? totalConfidence / pageCount : 0;
 								return new OcrResult(textBuilder.ToString(), confidence, searchableStream);
 							}
-							catch (Exception ex) when (!(ex is OperationCanceledException))
+							catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is PdfOcrException))
 							{
 								throw new PdfOcrException("Failed to generate searchable PDF using Tesseract.", ex);
 							}

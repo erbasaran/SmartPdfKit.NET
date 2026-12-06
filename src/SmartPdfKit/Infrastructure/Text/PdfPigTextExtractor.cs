@@ -31,9 +31,9 @@ namespace SmartPdfKit.Infrastructure.Text
 						var sb = new StringBuilder();
 
 						var parsingOptions = new ParsingOptions();
-						if (!string.IsNullOrEmpty(options.Password))
+						if (options.Password is { Length: > 0 } password)
 						{
-							parsingOptions.Password = options.Password;
+							parsingOptions.Password = password;
 						}
 
 						using (var document = PdfDocument.Open(seekable, parsingOptions))
