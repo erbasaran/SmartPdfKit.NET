@@ -98,6 +98,11 @@ namespace SmartPdfKit.Services
 			if (!pdfStream.CanRead) throw new ArgumentException("Stream is unreadable.", nameof(pdfStream));
 
 			options ??= new CompressOptions();
+			if (options.ImageQuality < 0 || options.ImageQuality > 100)
+			{
+				throw new ArgumentException("Image quality must be between 0 and 100.", nameof(options));
+			}
+
 			_logger.LogInformation("Compressing PDF stream.");
 			return await _pdfProcessor.CompressAsync(pdfStream, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -125,9 +130,9 @@ namespace SmartPdfKit.Services
 			if (options == null) throw new ArgumentNullException(nameof(options));
 			if (!pdfStream.CanRead) throw new ArgumentException("Stream is unreadable.", nameof(pdfStream));
 
-			if (options.Left < 0 || options.Top < 0 || options.Right < 0 || options.Bottom < 0)
+			if (!IsNonNegative(options.Left) || !IsNonNegative(options.Top) || !IsNonNegative(options.Right) || !IsNonNegative(options.Bottom))
 			{
-				throw new ArgumentException("Crop dimensions cannot be negative.", nameof(options));
+				throw new ArgumentException("Crop dimensions must be finite and cannot be negative.", nameof(options));
 			}
 
 			_logger.LogInformation("Cropping PDF stream. Left: {Left}, Top: {Top}, Right: {Right}, Bottom: {Bottom}", options.Left, options.Top, options.Right, options.Bottom);
@@ -151,7 +156,10 @@ namespace SmartPdfKit.Services
 				throw new ArgumentException("Page numbers must be positive, 1-based indices.", nameof(pageNumbers));
 			}
 
-			_logger.LogInformation("Removing pages {Pages} from PDF stream.", string.Join(", ", pages));
+			if (_logger.IsEnabled(LogLevel.Information))
+			{
+				_logger.LogInformation("Removing pages {Pages} from PDF stream.", string.Join(", ", pages));
+			}
 			return await _pdfProcessor.RemovePagesAsync(pdfStream, pages, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -163,10 +171,19 @@ namespace SmartPdfKit.Services
 
 			if (_ocrProvider == null)
 			{
-				throw new PdfOcrException("No OCR provider has been registered. Ensure that SmartPdfKit.Infrastructure is configured and Tesseract is registered.");
+				throw new PdfOcrException("No OCR provider has been registered. Use AddSmartPdfKit() or pass one to the PdfService constructor.");
 			}
 
 			options ??= new OcrOptions();
+			if (options.Dpi <= 0)
+			{
+				throw new ArgumentException("DPI must be greater than zero.", nameof(options));
+			}
+			if (string.IsNullOrWhiteSpace(options.Language))
+			{
+				throw new ArgumentException("OCR language cannot be empty.", nameof(options));
+			}
+
 			_logger.LogInformation("Performing OCR on PDF stream in language '{Language}'.", options.Language);
 			return await _ocrProvider.PerformOcrAsync(pdfStream, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -215,6 +232,11 @@ namespace SmartPdfKit.Services
 			}
 
 			options ??= new ImageToPdfOptions();
+			if (!IsNonNegative(options.Margin))
+			{
+				throw new ArgumentException("Margin must be finite and cannot be negative.", nameof(options));
+			}
+
 			_logger.LogInformation("Converting {Count} images to PDF.", streams.Count);
 			return await _pdfProcessor.ImageToPdfAsync(streams, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -236,6 +258,12 @@ namespace SmartPdfKit.Services
 			if (text == null) throw new ArgumentNullException(nameof(text));
 
 			options ??= new TextToPdfOptions();
+			EnsureValidFont(options.FontName, options.FontSize, nameof(options));
+			if (!IsNonNegative(options.Margin))
+			{
+				throw new ArgumentException("Margin must be finite and cannot be negative.", nameof(options));
+			}
+
 			_logger.LogInformation("Converting raw text to PDF.");
 			return await _pdfProcessor.TextToPdfAsync(text, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -268,6 +296,11 @@ namespace SmartPdfKit.Services
 			if (options == null) throw new ArgumentNullException(nameof(options));
 			if (!pdfStream.CanRead) throw new ArgumentException("Stream is unreadable.", nameof(pdfStream));
 
+			if (string.IsNullOrEmpty(options.UserPassword) && string.IsNullOrEmpty(options.OwnerPassword))
+			{
+				throw new ArgumentException("At least a user or an owner password is required to protect a PDF.", nameof(options));
+			}
+
 			_logger.LogInformation("Encrypting and protecting PDF document.");
 			return await _pdfProcessor.ProtectAsync(pdfStream, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -290,6 +323,12 @@ namespace SmartPdfKit.Services
 			if (options == null) throw new ArgumentNullException(nameof(options));
 			if (!pdfStream.CanRead) throw new ArgumentException("Stream is unreadable.", nameof(pdfStream));
 
+			if (string.IsNullOrEmpty(options.Text))
+			{
+				throw new ArgumentException("Watermark text cannot be empty.", nameof(options));
+			}
+			EnsureValidFont(options.FontName, options.FontSize, nameof(options));
+
 			_logger.LogInformation("Applying text watermark '{Text}' to PDF.", options.Text);
 			return await _pdfProcessor.AddWatermarkAsync(pdfStream, options, cancellationToken).ConfigureAwait(false);
 		}
@@ -311,8 +350,26 @@ namespace SmartPdfKit.Services
 				throw new ArgumentException("Page numbers must be positive, 1-based indices.", nameof(pageNumbers));
 			}
 
-			_logger.LogInformation("Extracting pages {Pages} from PDF stream.", string.Join(", ", pages));
+			if (_logger.IsEnabled(LogLevel.Information))
+			{
+				_logger.LogInformation("Extracting pages {Pages} from PDF stream.", string.Join(", ", pages));
+			}
 			return await _pdfProcessor.ExtractPagesAsync(pdfStream, pages, cancellationToken).ConfigureAwait(false);
+		}
+
+		// Written so that NaN is rejected as well.
+		private static bool IsNonNegative(double value) => value >= 0 && !double.IsInfinity(value);
+
+		private static void EnsureValidFont(string fontName, double fontSize, string parameterName)
+		{
+			if (string.IsNullOrWhiteSpace(fontName))
+			{
+				throw new ArgumentException("Font name cannot be empty.", parameterName);
+			}
+			if (!IsNonNegative(fontSize) || fontSize == 0)
+			{
+				throw new ArgumentException("Font size must be finite and greater than zero.", parameterName);
+			}
 		}
 	}
 }

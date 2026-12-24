@@ -5,7 +5,38 @@
 
 **SmartPdfKit** is an enterprise-grade, production-ready, cross-platform PDF toolkit for .NET. Inspired by the extensive capabilities of Stirling-PDF, it is designed from the ground up for high-performance stream processing, thread safety, clean architecture, and low memory footprints.
 
-It is fully compatible with **Windows and Linux** out-of-the-box, without requiring any platform-specific code modifications.
+It targets **.NET 11**, **.NET 10** and **.NET Standard 2.0**, and runs on **Windows, Linux and macOS** without platform-specific code.
+
+---
+
+## What's New in 1.1.0
+
+**Added**
+- .NET 11 target.
+- AES-256 encryption (`ProtectionOptions.Encryption`).
+- `SetMetadata` and `Unprotect` steps in `SmartPdfEditor`.
+- File operations can write to the file they read from.
+
+**Changed: please check these when you upgrade**
+- **Rendering** uses `PdfiumRenderer`, based on a current PDFium build. `DocnetRenderer` still works but is obsolete, and the `Docnet.Core` dependency is gone.
+- **Rendered images** have a white background and include annotations and form field values. JPEG pages used to be black and PNG pages transparent.
+- **Text extraction** puts line breaks between lines and spaces between words, instead of running them together.
+- **Crop margins** refer to the page as it is displayed, after rotation and any earlier crop.
+- **Page ranges** in `SplitOptions.Ranges` must be valid and start inside the document. Invalid ranges throw `PdfProcessingException` instead of being skipped.
+- **Invalid options**, such as an `ImageQuality` above 100 or `ProtectAsync` without a password, throw `ArgumentException`.
+- **Fonts**: `FontName` is now respected. Before, all text was drawn in Arial or a similar font.
+- **Compression** returns the original document when the result would not be smaller, and leaves CMYK images unchanged.
+- **`SmartPdfEditor.SaveAsync()`** returns a stream that you own. Dispose it yourself; disposing the editor no longer closes it.
+- **`PermitModify = false`** also forbids inserting, deleting and rotating pages.
+
+**Fixed**
+- `AddSmartPdfKit()` works without registered logging and keeps your own service registrations.
+- `RemovePagesAsync` no longer removes extra pages when a page number is repeated.
+- Text around a form feed (`\f`) is no longer lost, and long words wrap inside the margins.
+- Watermarks are centered and upright on rotated or cropped pages, and an `Opacity` of 0 is invisible instead of fully opaque.
+- Compression keeps gray images gray and no longer merges different images that contain the same bytes.
+- Searchable OCR pages have the same size as the original pages.
+- Split and image file patterns without `{0}` no longer overwrite their own output.
 
 ---
 
@@ -21,7 +52,7 @@ It is fully compatible with **Windows and Linux** out-of-the-box, without requir
 - 📝 **PDF ↔ Text Conversion**: Extract layout-accurate text from PDFs, and convert plain text (with Form-Feed `\f` page breaks) into formatted PDFs.
 - ❌ **Remove Pages**: Delete specific pages from a document safely.
 - ✍️ **Metadata Editing**: Read and write document information fields (Title, Author, Subject, Keywords, Creator, Creation/Modification dates).
-- 🔒 **PDF Encryption & Decryption**: Secure PDF documents using User/Owner passwords and restrict permissions (printing, modifying, content copying).
+- 🔒 **PDF Encryption & Decryption**: Secure PDF documents with AES-128 or AES-256 using User/Owner passwords and restrict permissions (printing, modifying, content copying).
 - 🎨 **Text Watermarking**: Apply semi-transparent rotated text watermarks on top of PDF pages.
 - 📂 **Page Extraction**: Extract specific page indices into a new PDF document.
 - 🔗 **Fluent API**: Chain operations on PDF streams/files in a single readable pipeline.
@@ -33,42 +64,29 @@ It is fully compatible with **Windows and Linux** out-of-the-box, without requir
 SmartPdfKit is designed to be cross-platform, running on **Windows, Linux, and macOS**. Because it relies on some native engines (like PDFium for image rendering and Tesseract for OCR), please review the requirements below.
 
 ### 💻 Windows
-Works **out-of-the-box** without any additional dependencies. All native binaries (`pdfium.dll`, etc.) are bundled and extracted automatically.
+Works **out-of-the-box** without any additional dependencies. All native binaries (PDFium, SkiaSharp and Tesseract) come with the NuGet packages.
 
 ### 🐧 Linux & Docker
-To run SmartPdfKit in Linux environments (or within Linux-based Docker containers), you must install native library packages for font handling, image rendering, and OCR:
+Rendering, compression and all other PDF operations need no native system packages. `libgdiplus` is not used.
 
-```bash
-# Update package manager and install native dependencies
-sudo apt-get update && sudo apt-get install -y \
-    libgdiplus \
-    fontconfig \
-    fonts-dejavu \
-    fonts-liberation \
-    tesseract-ocr \
-    && rm -rf /var/lib/apt/lists/*
-```
-
-#### Copy-Paste Dockerfile Setup
-If you are containerizing your C# application using .NET 8.0, 9.0, or 10.0, use the following template for your `Dockerfile`:
+- **Fonts**: Writing text (text to PDF, watermarks) needs at least one TrueType font. Slim containers have none, so install a font package. `fonts-liberation` provides metric-compatible replacements for Arial, Times New Roman and Courier New.
+- **OCR**: The `TesseractOCR` package ships the Tesseract and Leptonica libraries, but not the image and compression libraries they depend on. On Alpine, `apk add tesseract-ocr` installs them. On Debian, Ubuntu and other glibc distributions, the distribution's own packages may not match; see [Linux native libraries](https://github.com/Sicos1977/TesseractOCR#linux-native-libraries) for a setup that does. If you do not use OCR, you can ignore this.
 
 ```dockerfile
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
 EXPOSE 8080
 
-# Install dependencies for fonts (PDFsharp text drawing) and Tesseract OCR
-RUN apt-get update && apt-get install -y \
-    libgdiplus \
-    fontconfig \
-    fonts-dejavu \
-    fonts-liberation \
-    tesseract-ocr \
+# Fonts for text to PDF conversion and watermarks
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 # (Standard Build Steps...)
 ```
+
+### 🍎 macOS
+Works without additional dependencies, except for OCR. See [macOS native libraries](https://github.com/Sicos1977/TesseractOCR#macos-native-libraries).
 
 ---
 
@@ -77,10 +95,10 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 To prevent restrictive **AGPL licensing constraints** (associated with libraries like iText), SmartPdfKit uses only highly permissive **MIT** and **Apache 2.0** licensed dependencies:
 
 1. **PDFsharp (6.2.4)** [MIT]: Core PDF syntax and page structural operations. *(Pinned to the final MIT-licensed release; 6.5.0+ switched to AGPL-3.0 / commercial dual-licensing).*
-2. **PdfPig (0.1.16+)** [Apache 2.0]: Official stable `UglyToad.PdfPig` package for high-accuracy text layout extraction.
-3. **Docnet.Core (2.6.0+)** [MIT]: Multi-platform PDFium rendering wrapper.
-4. **SkiaSharp (4.159.0+)** [MIT]: High-performance cross-platform 2D graphics and image processing. *(Ensures 100% free and open-source compliance without any commercial licensing risks).*
-5. **TesseractOCR (5.5.4)** [Apache 2.0]: Actively maintained .NET wrapper for Tesseract 5.5 / Leptonica 1.87 OCR engine.
+2. **PdfPig (0.1.16)** [Apache 2.0]: Text extraction.
+3. **PDFtoImage (6.1.0)** [MIT]: PDFium rendering wrapper, with current PDFium binaries from `bblanchon.PDFium` (162.0.8230).
+4. **SkiaSharp (4.159.0)** [MIT]: High-performance cross-platform 2D graphics and image processing. *(Ensures 100% free and open-source compliance without any commercial licensing risks).*
+5. **TesseractOCR (5.5.11)** [Apache 2.0]: Actively maintained .NET wrapper for the Tesseract 5.5 OCR engine.
 
 ---
 
@@ -126,7 +144,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 // 1. Instantiate the infrastructure processors
 var processor = new PdfsharpProcessor();
-var renderer = new DocnetRenderer();
+var renderer = new PdfiumRenderer();
 var textExtractor = new PdfPigTextExtractor();
 var ocrProvider = new TesseractOcrProvider(renderer);
 
@@ -146,7 +164,10 @@ var pdfService = new PdfService(
 
 Every operation is async-first and exposes two developer-friendly interfaces:
 1. **High-Performance Streams**: Best for APIs, web apps, and memory-sensitive workloads.
-2. **File Paths (String Overloads)**: Simple file-to-file utility extensions.
+2. **File Paths (String Overloads)**: Simple file-to-file utility extensions. The output may be the same file as the input.
+
+> [!NOTE]
+> **Password-protected documents**: Operations that change a document need the **owner** password in their options, and their result is **no longer encrypted**. Call `ProtectAsync` on the result to protect it again. Rendering, text extraction and reading metadata also accept the user password.
 
 ### 📑 PDF Merge
 Combine multiple PDFs into a single document.
@@ -198,7 +219,7 @@ var options = new CompressOptions
     CompressContentStreams = true, 
     ImageQuality = 60,             // 0-100 quality for re-compressing PDF images
     MaxImageDimension = 1200,      // Resizes images larger than this width/height
-    RemoveMetadata = true,         // Strips Adobe metadata objects losslessly
+    RemoveMetadata = true,         // Strips document information, XMP metadata and page thumbnails
     Password = "optionalPassword"  // Password if the source PDF is encrypted
 };
 
@@ -388,6 +409,7 @@ var protectOptions = new ProtectionOptions
 {
     UserPassword = "user123",  // Password needed to open/view the file
     OwnerPassword = "owner123", // Password needed to modify permissions
+    Encryption = PdfEncryption.Aes256, // Default is Aes128, which older readers also support
     PermitPrint = true,
     PermitModify = false,
     PermitCopy = false
@@ -465,24 +487,26 @@ await editorPath
     .SaveAsync("fluent_output.pdf"); // Saves directly to disk
 ```
 
+Available steps: `Rotate`, `Crop`, `RemovePages`, `ExtractPages`, `Compress`, `AddWatermark`, `SetMetadata`, `Protect` and `Unprotect`. The stream returned by `SaveAsync()` belongs to you; it stays open when the editor is disposed.
+
 ---
 
 ## Error Handling
 
-All exception structures inherit from `PdfKitException`, making error isolation simple:
+Invalid arguments, such as a rotation that is not a multiple of 90 or a negative crop margin, throw an `ArgumentException` before any work starts. Problems with the document throw an exception that inherits from `PdfKitException`:
 
-- **`PdfParsingException`**: Thrown if the PDF document is corrupt, contains invalid structural elements, or cannot be opened due to password requirements.
-- **`PdfProcessingException`**: Thrown if an operation fails (e.g., trying to rotate by a non-90-degree angle, specifying invalid crop margins, or attempting to remove all pages from a document).
-- **`PdfOcrException`**: Thrown if Tesseract is missing, language resources (`.traineddata`) are not found, or native OCR engines crash.
+- **`PdfProcessingException`**: An operation failed, for example because the file is corrupt, the password is missing or wrong, a page number or range is outside the document, or all pages would be removed.
+- **`PdfParsingException`**: Text could not be extracted from the document.
+- **`PdfOcrException`**: The Tesseract libraries or language files (`.traineddata`) were not found, or recognition failed.
 
 ```csharp
 try
 {
-    await pdfService.RotateAsync("input.pdf", "output.pdf", 45); // Will fail (45 is not a multiple of 90)
+    await pdfService.RemovePagesAsync("input.pdf", "output.pdf", new[] { 99 });
 }
 catch (PdfProcessingException ex)
 {
-    Console.WriteLine($"Processing error: {ex.Message}");
+    Console.WriteLine($"Processing error: {ex.Message}"); // The document has no page 99
 }
 catch (PdfKitException ex)
 {
@@ -492,32 +516,42 @@ catch (PdfKitException ex)
 
 ---
 
+## Processing Untrusted PDFs
+
+The latest stable PdfPig release (0.1.16) can run into endless recursion on specially crafted PDFs. The resulting stack overflow ends the whole process and cannot be caught. Only **text extraction** (`ConvertToTextAsync`) is affected.
+
+PdfPig has fixed this in its 0.1.17 preview builds. Until 0.1.17 is released, choose one of these if you extract text from files of unknown origin:
+- Run the extraction in a separate worker process.
+- Reference a PdfPig 0.1.17 preview package directly in your application. NuGet then uses it instead of 0.1.16.
+
+---
+
 ## API Configuration & Options Reference
 
 ### 🗜️ CompressOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `CompressContentStreams` | `bool` | `true` | Compress page text content streams using FlateDecode. |
-| `ImageQuality` | `int?` | `75` | JPEG quality (0-100) for re-compressing images. Null skips image compression. |
-| `MaxImageDimension` | `int` | `1000` | Downscales images larger than this width/height. |
-| `RemoveMetadata` | `bool` | `false` | Strips metadata blocks, private application headers, and page thumbnails. |
+| `ImageQuality` | `int?` | `75` | JPEG quality (1-100) for re-compressing gray and RGB images. Null or 0 skips image compression. |
+| `MaxImageDimension` | `int` | `1000` | Downscales images larger than this width/height in pixels when they are re-compressed. 0 means no limit. |
+| `RemoveMetadata` | `bool` | `false` | Strips document information, XMP metadata, private application data, and page thumbnails. |
 | `Password` | `string?` | `null` | Optional password for opening encrypted/protected PDFs. |
 
 ### 📐 CropOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `Left` | `double` | `0` | Margins/bounds coordinates. |
-| `Top` | `double` | `0` | Margins/bounds coordinates. |
-| `Right` | `double` | `0` | Margins/bounds coordinates. |
-| `Bottom` | `double` | `0` | Margins/bounds coordinates. |
-| `UsePercentage` | `bool` | `false` | If true, bounds are percentages (0-100); if false, they are points. |
+| `Left` | `double` | `0` | Margin to cut off at the left of the displayed page. |
+| `Top` | `double` | `0` | Margin to cut off at the top of the displayed page. |
+| `Right` | `double` | `0` | Margin to cut off at the right of the displayed page. |
+| `Bottom` | `double` | `0` | Margin to cut off at the bottom of the displayed page. |
+| `UsePercentage` | `bool` | `false` | If true, margins are percentages (0-100) of the page size; if false, they are points. |
 | `Password` | `string?` | `null` | Optional password to decrypt the source PDF. |
 
 ### ✂️ SplitOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `Mode` | `SplitMode` | `SplitAll` | Split strategy: `SplitAll`, `SplitFixedSize`, or `SplitByRanges`. |
-| `Ranges` | `string?` | `null` | Target page ranges (e.g. `"1-3, 5, 8-10"`), used when `Mode` is `SplitByRanges`. |
+| `Ranges` | `string?` | `null` | Target page ranges (e.g. `"1-3, 5, 8-10"`), used when `Mode` is `SplitByRanges`. A range may end after the last page, but must start inside the document. |
 | `PageInterval` | `int` | `1` | Number of pages per split file, used when `Mode` is `SplitFixedSize`. |
 | `Password` | `string?` | `null` | Optional password to decrypt the source PDF. |
 
@@ -541,13 +575,13 @@ catch (PdfKitException ex)
 ### 🖼️ ImageToPdfOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `Margin` | `double` | `0` | Page margin in points (1 inch = 72 points). |
+| `Margin` | `double` | `0` | Margin around the image in points (1 inch = 72 points). |
 | `AutoPageSize` | `bool` | `true` | If true, PDF pages will resize to match original image dimensions. If false, standard A4 is used. |
 
 ### 📝 TextToPdfOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `FontName` | `string` | `"Helvetica"` | Name of font used for drawing text. |
+| `FontName` | `string` | `"Helvetica"` | Name of an installed TrueType font. A similar font is used if it is not installed. |
 | `FontSize` | `double` | `12` | Font size in points. |
 | `Margin` | `double` | `36` | Page margins in points. |
 
@@ -555,7 +589,7 @@ catch (PdfKitException ex)
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `Text` | `string` | `"CONFIDENTIAL"` | Watermark text content. |
-| `FontName` | `string` | `"Helvetica"` | Font used for watermark. |
+| `FontName` | `string` | `"Helvetica"` | Name of an installed TrueType font. A similar font is used if it is not installed. |
 | `FontSize` | `double` | `48` | Font size in points. |
 | `Opacity` | `double` | `0.3` | Text opacity from `0.0` (fully transparent) to `1.0` (fully opaque). |
 | `Rotation` | `double` | `45` | Angle of text rotation in degrees. |
@@ -565,9 +599,10 @@ catch (PdfKitException ex)
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `UserPassword` | `string?` | `null` | Password required to open and view the PDF. |
-| `OwnerPassword` | `string?` | `null` | Password required to change permissions or decrypt the document. |
+| `OwnerPassword` | `string?` | `null` | Password required to change permissions or decrypt the document. At least one of the two passwords is required. |
+| `Encryption` | `PdfEncryption` | `Aes128` | Encryption algorithm: `Aes128` or `Aes256`. |
 | `PermitPrint` | `bool` | `true` | Allow printing of the PDF. |
-| `PermitModify` | `bool` | `true` | Allow editing/modifying the PDF content. |
+| `PermitModify` | `bool` | `true` | Allow modifying the PDF, including inserting, deleting and rotating pages. |
 | `PermitCopy` | `bool` | `true` | Allow content copying and extraction. |
 
 ### ✍️ PdfMetadata
@@ -586,11 +621,11 @@ catch (PdfKitException ex)
 
 ## Performance Recommendations
 
-1. **Prefer Streams**: Always use the stream-based API in web or high-throughput applications. It avoids loading entire files into memory arrays and plays nicely with DI container lifecycles.
-2. **Buffer Copier**: When writing output streams to disk or web contexts, use buffers. The path-based extension overloads use `CopyToAsync` with an optimized `80KB` buffer size by default.
-3. **OCR Configuration**: Limit the OCR resolution (`Dpi` option in `OcrOptions`) to `150` or `300` DPI. Rendering pages at higher resolutions drastically increases memory allocation and slows down Tesseract processing.
-4. **Dispose Resources**: Keep `OcrResult` wrapped in `using` blocks because generating searchable PDFs yields a temporary stream that needs to be disposed.
-5. **Cross-Platform Fonts**: PDFsharp Core build does not load OS fonts on Linux by default. SmartPdfKit automatically initializes a fallback resolver scanning `/usr/share/fonts/` for true-type fonts to prevent rendering crashes, but we recommend specifying standard, widely available fonts (like `Helvetica` or `Arial`) or registering your own custom fonts in production Docker environments.
+1. **Reuse the service**: `IPdfService` is thread-safe and registered as a singleton. One instance can serve concurrent requests.
+2. **Plan for memory**: Documents are processed in memory, and `ConvertToImagesAsync` returns all pages at once. For large documents, limit how many run at the same time.
+3. **Choose the DPI carefully**: Doubling the `Dpi` takes four times the memory per page. 150 to 300 DPI is enough for OCR.
+4. **Dispose results**: Dispose returned streams, and wrap `OcrResult` in a `using` block, because searchable PDFs contain a stream.
+5. **Fonts**: Installed TrueType fonts are indexed once per process, when text is first drawn. In containers, install the fonts you need.
 
 ---
 

@@ -4,9 +4,11 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using SmartPdfKit.Exceptions;
+using SmartPdfKit.Infrastructure.Helpers;
 using SmartPdfKit.Interfaces;
 using SmartPdfKit.Models;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace SmartPdfKit.Infrastructure.Text
 {
@@ -25,35 +27,7 @@ namespace SmartPdfKit.Infrastructure.Text
 			{
 				try
 				{
-					var seekable = EnsureSeekable(pdfStream);
-					try
-					{
-						var sb = new StringBuilder();
-
-						var parsingOptions = new ParsingOptions();
-						if (options.Password is { Length: > 0 } password)
-						{
-							parsingOptions.Password = password;
-						}
-
-						using (var document = PdfDocument.Open(seekable, parsingOptions))
-						{
-							foreach (var page in document.GetPages())
-							{
-								cancellationToken.ThrowIfCancellationRequested();
-								sb.AppendLine(page.Text);
-							}
-						}
-
-						return sb.ToString();
-					}
-					finally
-					{
-						if (seekable != pdfStream)
-						{
-							seekable.Dispose();
-						}
-					}
+					return StreamHelpers.UseSeekable(pdfStream, source => Extract(source, options, cancellationToken));
 				}
 				catch (Exception ex) when (!(ex is OperationCanceledException))
 				{
@@ -62,6 +36,26 @@ namespace SmartPdfKit.Infrastructure.Text
 			}, cancellationToken).ConfigureAwait(false);
 		}
 
-		private static Stream EnsureSeekable(Stream stream) => Helpers.StreamHelpers.EnsureSeekable(stream);
+		private static string Extract(Stream source, TextExtractionOptions options, CancellationToken cancellationToken)
+		{
+			// A font missing from the file should cost its text at most, not the whole document.
+			var parsingOptions = new ParsingOptions { SkipMissingFonts = true };
+			if (options.Password is { Length: > 0 } password)
+			{
+				parsingOptions.Password = password;
+			}
+
+			var text = new StringBuilder();
+			using (var document = PdfDocument.Open(source, parsingOptions))
+			{
+				foreach (var page in document.GetPages())
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+					// Page.Text would run lines and words together, because PDF does not store the breaks between them.
+					text.AppendLine(ContentOrderTextExtractor.GetText(page));
+				}
+			}
+			return text.ToString();
+		}
 	}
 }

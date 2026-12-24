@@ -3,7 +3,7 @@ using System;
 namespace SmartPdfKit.Models
 {
 	/// <summary>
-	/// Represents the document metadata of a PDF.
+	/// Represents the document metadata of a PDF. When metadata is written, null text values clear the entry and null dates keep it.
 	/// </summary>
 	public class PdfMetadata
 	{
@@ -33,7 +33,7 @@ namespace SmartPdfKit.Models
 		public string? Creator { get; set; }
 
 		/// <summary>
-		/// Gets or sets the PDF producer.
+		/// Gets or sets the PDF producer. Read-only information: PDFsharp writes its own value when a PDF is saved.
 		/// </summary>
 		public string? Producer { get; set; }
 

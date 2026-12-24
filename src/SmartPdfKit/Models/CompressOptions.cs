@@ -11,8 +11,8 @@ namespace SmartPdfKit.Models
 		public bool CompressContentStreams { get; set; } = true;
 
 		/// <summary>
-		/// Gets or sets the image quality (0 to 100) for re-compressing PDF images, if supported.
-		/// Null means keep original quality or do not compress images.
+		/// Gets or sets the JPEG quality (1 to 100) for re-compressing gray and RGB images. Default is 75.
+		/// Null or 0 keeps all images as they are.
 		/// </summary>
 		public int? ImageQuality { get; set; } = 75;
 
@@ -23,12 +23,13 @@ namespace SmartPdfKit.Models
 
 		/// <summary>
 		/// Gets or sets the maximum dimension (width or height) in pixels for images.
-		/// Images larger than this will be downscaled. Default is 1000.
+		/// Images larger than this will be downscaled when they are re-compressed. Default is 1000; 0 means no limit.
 		/// </summary>
 		public int MaxImageDimension { get; set; } = 1000;
 
 		/// <summary>
 		/// Gets or sets the optional password for password-protected PDF files.
+		/// The owner password is required, and the resulting PDF is no longer encrypted.
 		/// </summary>
 		public string? Password { get; set; }
 	}

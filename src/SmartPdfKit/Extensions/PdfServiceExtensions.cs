@@ -1,19 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SmartPdfKit.Infrastructure.Helpers;
 using SmartPdfKit.Interfaces;
 using SmartPdfKit.Models;
 
 namespace SmartPdfKit.Extensions
 {
 	/// <summary>
-	/// Extension methods for <see cref="IPdfService"/> providing file-path based overloads.
+	/// Extension methods for <see cref="IPdfService"/> providing overloads for file paths and byte arrays.
 	/// </summary>
 	public static class PdfServiceExtensions
 	{
+		private const string DefaultImagePattern = "page_{0}.png";
+
 		/// <summary>
 		/// Merges multiple PDF files into a single output PDF file.
 		/// </summary>
@@ -27,26 +31,8 @@ namespace SmartPdfKit.Extensions
 			if (filePaths == null) throw new ArgumentNullException(nameof(filePaths));
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
-			var files = filePaths.ToList();
-			var openStreams = new List<FileStream>();
-			try
-			{
-				foreach (var path in files)
-				{
-					openStreams.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
-				}
-
-				using var mergedStream = await service.MergeAsync(openStreams, cancellationToken).ConfigureAwait(false);
-				using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-				await mergedStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
-			}
-			finally
-			{
-				foreach (var stream in openStreams)
-				{
-					stream.Dispose();
-				}
-			}
+			using var output = await CombineFilesAsync(filePaths, sources => service.MergeAsync(sources, cancellationToken)).ConfigureAwait(false);
+			await StreamHelpers.WriteToFileAsync(output, destinationPath, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -67,24 +53,9 @@ namespace SmartPdfKit.Extensions
 
 			Directory.CreateDirectory(outputDirectory);
 
-			using var sourceStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+			using var sourceStream = OpenFile(filePath);
 			var splitStreams = (await service.SplitAsync(sourceStream, options, cancellationToken).ConfigureAwait(false)).ToList();
-			try
-			{
-				for (int i = 0; i < splitStreams.Count; i++)
-				{
-					string outPath = Path.Combine(outputDirectory, string.Format(fileNamePattern, i + 1));
-					using var destStream = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
-					await splitStreams[i].CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
-				}
-			}
-			finally
-			{
-				foreach (var stream in splitStreams)
-				{
-					stream.Dispose();
-				}
-			}
+			await WriteNumberedFilesAsync(splitStreams, outputDirectory, fileNamePattern, "pdf", cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -101,10 +72,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(sourcePath)) throw new ArgumentException("Source path cannot be empty.", nameof(sourcePath));
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var compressedStream = await service.CompressAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await compressedStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.CompressAsync(source, options, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -121,10 +89,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(sourcePath)) throw new ArgumentException("Source path cannot be empty.", nameof(sourcePath));
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var rotatedStream = await service.RotateAsync(sourceStream, rotationDegrees, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await rotatedStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.RotateAsync(source, rotationDegrees, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -142,10 +107,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var croppedStream = await service.CropAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await croppedStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.CropAsync(source, options, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -163,10 +125,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var remainingStream = await service.RemovePagesAsync(sourceStream, pageNumbers, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await remainingStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.RemovePagesAsync(source, pageNumbers, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -181,7 +140,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("File path cannot be empty.", nameof(filePath));
 
-			using var sourceStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+			using var sourceStream = OpenFile(filePath);
 			return await service.OcrAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -192,7 +151,7 @@ namespace SmartPdfKit.Extensions
 			this IPdfService service,
 			string pdfPath,
 			string outputDirectory,
-			string fileNamePattern = "page_{0}.png",
+			string fileNamePattern = DefaultImagePattern,
 			ImageConversionOptions? options = null,
 			CancellationToken cancellationToken = default)
 		{
@@ -201,29 +160,18 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(outputDirectory)) throw new ArgumentException("Output directory cannot be empty.", nameof(outputDirectory));
 			if (string.IsNullOrWhiteSpace(fileNamePattern)) throw new ArgumentException("Filename pattern cannot be empty.", nameof(fileNamePattern));
 
+			var format = options?.Format ?? ImageFormat.Png;
+			if (format == ImageFormat.Jpeg && fileNamePattern == DefaultImagePattern)
+			{
+				// Do not label JPEG data as PNG when the caller did not choose a name.
+				fileNamePattern = "page_{0}.jpg";
+			}
+
 			Directory.CreateDirectory(outputDirectory);
 
-			using var sourceStream = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+			using var sourceStream = OpenFile(pdfPath);
 			var imageStreams = (await service.ConvertToImagesAsync(sourceStream, options, cancellationToken).ConfigureAwait(false)).ToList();
-			try
-			{
-				for (int i = 0; i < imageStreams.Count; i++)
-				{
-					string ext = (options?.Format ?? ImageFormat.Png) == ImageFormat.Png ? "png" : "jpg";
-					string actualPattern = fileNamePattern.Contains("{0}") ? fileNamePattern : fileNamePattern + "_{0}." + ext;
-					string outPath = Path.Combine(outputDirectory, string.Format(actualPattern, i + 1));
-
-					using var destStream = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
-					await imageStreams[i].CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
-				}
-			}
-			finally
-			{
-				foreach (var stream in imageStreams)
-				{
-					stream.Dispose();
-				}
-			}
+			await WriteNumberedFilesAsync(imageStreams, outputDirectory, fileNamePattern, format == ImageFormat.Png ? "png" : "jpg", cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -240,26 +188,8 @@ namespace SmartPdfKit.Extensions
 			if (imagePaths == null) throw new ArgumentNullException(nameof(imagePaths));
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
-			var files = imagePaths.ToList();
-			var openStreams = new List<FileStream>();
-			try
-			{
-				foreach (var path in files)
-				{
-					openStreams.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
-				}
-
-				using var pdfStream = await service.ConvertToPdfAsync(openStreams, options, cancellationToken).ConfigureAwait(false);
-				using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-				await pdfStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
-			}
-			finally
-			{
-				foreach (var stream in openStreams)
-				{
-					stream.Dispose();
-				}
-			}
+			using var output = await CombineFilesAsync(imagePaths, sources => service.ConvertToPdfAsync(sources, options, cancellationToken)).ConfigureAwait(false);
+			await StreamHelpers.WriteToFileAsync(output, destinationPath, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -274,7 +204,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (string.IsNullOrWhiteSpace(pdfPath)) throw new ArgumentException("PDF path cannot be empty.", nameof(pdfPath));
 
-			using var sourceStream = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+			using var sourceStream = OpenFile(pdfPath);
 			return await service.ConvertToTextAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -293,8 +223,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
 			using var pdfStream = await service.ConvertTextToPdfAsync(text, options, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await pdfStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await StreamHelpers.WriteToFileAsync(pdfStream, destinationPath, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -309,7 +238,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("File path cannot be empty.", nameof(filePath));
 
-			using var sourceStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+			using var sourceStream = OpenFile(filePath);
 			return await service.GetMetadataAsync(sourceStream, password, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -329,10 +258,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (metadata == null) throw new ArgumentNullException(nameof(metadata));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var outputStream = await service.SetMetadataAsync(sourceStream, metadata, password, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.SetMetadataAsync(source, metadata, password, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -350,10 +276,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var outputStream = await service.ProtectAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.ProtectAsync(source, options, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -371,10 +294,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (password == null) throw new ArgumentNullException(nameof(password));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var outputStream = await service.UnprotectAsync(sourceStream, password, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.UnprotectAsync(source, password, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -392,10 +312,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var outputStream = await service.AddWatermarkAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.AddWatermarkAsync(source, options, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -413,10 +330,7 @@ namespace SmartPdfKit.Extensions
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
 
-			using var sourceStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-			using var outputStream = await service.ExtractPagesAsync(sourceStream, pageNumbers, cancellationToken).ConfigureAwait(false);
-			using var destStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(destStream, 81920, cancellationToken).ConfigureAwait(false);
+			await TransformFileAsync(sourcePath, destinationPath, source => service.ExtractPagesAsync(source, pageNumbers, cancellationToken), cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -460,25 +374,15 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytesList == null) throw new ArgumentNullException(nameof(pdfBytesList));
 
-			var streams = new List<MemoryStream>();
-			try
+			var streams = new List<Stream>();
+			foreach (var bytes in pdfBytesList)
 			{
-				foreach (var bytes in pdfBytesList)
-				{
-					if (bytes == null) throw new ArgumentException("PDF byte array collection contains a null reference.", nameof(pdfBytesList));
-					streams.Add(new MemoryStream(bytes));
-				}
+				if (bytes == null) throw new ArgumentException("PDF byte array collection contains a null reference.", nameof(pdfBytesList));
+				streams.Add(OpenBytes(bytes));
+			}
 
-				var mergedStream = await service.MergeAsync(streams, cancellationToken).ConfigureAwait(false);
-				return await StreamToBytesAndDisposeAsync(mergedStream, cancellationToken).ConfigureAwait(false);
-			}
-			finally
-			{
-				foreach (var stream in streams)
-				{
-					stream.Dispose();
-				}
-			}
+			var pdfStream = await service.MergeAsync(streams, cancellationToken).ConfigureAwait(false);
+			return await StreamToBytesAndDisposeAsync(pdfStream, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -498,26 +402,9 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var splitStreams = await service.SplitAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			var streamList = splitStreams.ToList();
-			var results = new List<byte[]>();
-			try
-			{
-				foreach (var stream in streamList)
-				{
-					results.Add(await StreamToBytesAndDisposeAsync(stream, cancellationToken).ConfigureAwait(false));
-				}
-				return results;
-			}
-			catch
-			{
-				foreach (var stream in streamList)
-				{
-					stream?.Dispose();
-				}
-				throw;
-			}
+			return await StreamsToBytesAndDisposeAsync(splitStreams, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -537,7 +424,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var compressedStream = await service.CompressAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(compressedStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -559,7 +446,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var rotatedStream = await service.RotateAsync(sourceStream, rotationDegrees, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(rotatedStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -582,7 +469,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var croppedStream = await service.CropAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(croppedStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -605,7 +492,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var remainingStream = await service.RemovePagesAsync(sourceStream, pageNumbers, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(remainingStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -627,7 +514,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			return await service.OcrAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -648,26 +535,9 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var imageStreams = await service.ConvertToImagesAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
-			var streamList = imageStreams.ToList();
-			var results = new List<byte[]>();
-			try
-			{
-				foreach (var stream in streamList)
-				{
-					results.Add(await StreamToBytesAndDisposeAsync(stream, cancellationToken).ConfigureAwait(false));
-				}
-				return results;
-			}
-			catch
-			{
-				foreach (var stream in streamList)
-				{
-					stream?.Dispose();
-				}
-				throw;
-			}
+			return await StreamsToBytesAndDisposeAsync(imageStreams, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -687,25 +557,15 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (imageBytesList == null) throw new ArgumentNullException(nameof(imageBytesList));
 
-			var streams = new List<MemoryStream>();
-			try
+			var streams = new List<Stream>();
+			foreach (var bytes in imageBytesList)
 			{
-				foreach (var bytes in imageBytesList)
-				{
-					if (bytes == null) throw new ArgumentException("Image byte array collection contains a null reference.", nameof(imageBytesList));
-					streams.Add(new MemoryStream(bytes));
-				}
+				if (bytes == null) throw new ArgumentException("Image byte array collection contains a null reference.", nameof(imageBytesList));
+				streams.Add(OpenBytes(bytes));
+			}
 
-				var pdfStream = await service.ConvertToPdfAsync(streams, options, cancellationToken).ConfigureAwait(false);
-				return await StreamToBytesAndDisposeAsync(pdfStream, cancellationToken).ConfigureAwait(false);
-			}
-			finally
-			{
-				foreach (var stream in streams)
-				{
-					stream.Dispose();
-				}
-			}
+			var pdfStream = await service.ConvertToPdfAsync(streams, options, cancellationToken).ConfigureAwait(false);
+			return await StreamToBytesAndDisposeAsync(pdfStream, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -725,7 +585,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			return await service.ConvertToTextAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -767,7 +627,7 @@ namespace SmartPdfKit.Extensions
 			if (service == null) throw new ArgumentNullException(nameof(service));
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			return await service.GetMetadataAsync(sourceStream, password, cancellationToken).ConfigureAwait(false);
 		}
 
@@ -791,7 +651,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (metadata == null) throw new ArgumentNullException(nameof(metadata));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var outputStream = await service.SetMetadataAsync(sourceStream, metadata, password, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(outputStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -814,7 +674,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var outputStream = await service.ProtectAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(outputStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -824,7 +684,7 @@ namespace SmartPdfKit.Extensions
 		/// </summary>
 		/// <param name="service">The PDF service instance.</param>
 		/// <param name="pdfBytes">The encrypted PDF byte array.</param>
-		/// <param name="password">The owner or user password required to decrypt.</param>
+		/// <param name="password">The owner password of the PDF.</param>
 		/// <param name="cancellationToken">A token to cancel the operation.</param>
 		/// <returns>The decrypted PDF byte array.</returns>
 		public static async Task<byte[]> UnprotectAsync(
@@ -837,7 +697,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (password == null) throw new ArgumentNullException(nameof(password));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var outputStream = await service.UnprotectAsync(sourceStream, password, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(outputStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -860,7 +720,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (options == null) throw new ArgumentNullException(nameof(options));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var outputStream = await service.AddWatermarkAsync(sourceStream, options, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(outputStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -883,7 +743,7 @@ namespace SmartPdfKit.Extensions
 			if (pdfBytes == null) throw new ArgumentNullException(nameof(pdfBytes));
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
 
-			using var sourceStream = new MemoryStream(pdfBytes);
+			using var sourceStream = OpenBytes(pdfBytes);
 			var outputStream = await service.ExtractPagesAsync(sourceStream, pageNumbers, cancellationToken).ConfigureAwait(false);
 			return await StreamToBytesAndDisposeAsync(outputStream, cancellationToken).ConfigureAwait(false);
 		}
@@ -911,6 +771,116 @@ namespace SmartPdfKit.Extensions
 				}
 				ocrResult.SearchablePdfStream.CopyTo(msTemp);
 				return msTemp.ToArray();
+			}
+		}
+
+		/// <summary>
+		/// Runs an operation on a file and writes the result to a file, which may be the source file itself.
+		/// </summary>
+		private static async Task TransformFileAsync(string sourcePath, string destinationPath, Func<Stream, Task<Stream>> operation, CancellationToken cancellationToken)
+		{
+			Stream output;
+			using (var source = OpenFile(sourcePath))
+			{
+				output = await operation(source).ConfigureAwait(false);
+			}
+
+			using (output)
+			{
+				await StreamHelpers.WriteToFileAsync(output, destinationPath, cancellationToken).ConfigureAwait(false);
+			}
+		}
+
+		/// <summary>
+		/// Runs an operation that combines several files, which are closed again before the result is returned.
+		/// </summary>
+		private static async Task<Stream> CombineFilesAsync(IEnumerable<string> paths, Func<IEnumerable<Stream>, Task<Stream>> operation)
+		{
+			var sources = new List<Stream>();
+			try
+			{
+				foreach (var path in paths)
+				{
+					sources.Add(OpenFile(path));
+				}
+				return await operation(sources).ConfigureAwait(false);
+			}
+			finally
+			{
+				foreach (var source in sources)
+				{
+					source.Dispose();
+				}
+			}
+		}
+
+		/// <summary>
+		/// Writes each stream to its own numbered file and disposes all streams.
+		/// </summary>
+		private static async Task WriteNumberedFilesAsync(List<Stream> streams, string directory, string fileNamePattern, string defaultExtension, CancellationToken cancellationToken)
+		{
+			try
+			{
+				string pattern = EnsureNumbered(fileNamePattern, defaultExtension);
+				for (int i = 0; i < streams.Count; i++)
+				{
+					string path = Path.Combine(directory, FormatName(pattern, i + 1));
+					await StreamHelpers.WriteToFileAsync(streams[i], path, cancellationToken).ConfigureAwait(false);
+				}
+			}
+			finally
+			{
+				foreach (var stream in streams)
+				{
+					stream.Dispose();
+				}
+			}
+		}
+
+		/// <summary>
+		/// Adds a number to a pattern without a placeholder, because all files would overwrite each other otherwise.
+		/// </summary>
+		private static string EnsureNumbered(string pattern, string defaultExtension)
+		{
+			if (FormatName(pattern, 1) != FormatName(pattern, 2))
+			{
+				return pattern;
+			}
+
+			string extension = Path.GetExtension(pattern);
+			return pattern.Substring(0, pattern.Length - extension.Length) + "_{0}" + (extension.Length > 0 ? extension : "." + defaultExtension);
+		}
+
+		private static string FormatName(string pattern, int number) => string.Format(CultureInfo.InvariantCulture, pattern, number);
+
+		private static FileStream OpenFile(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+		/// <summary>
+		/// Wraps bytes in a read-only stream that exposes its buffer, so that they do not have to be copied again.
+		/// </summary>
+		private static MemoryStream OpenBytes(byte[] bytes) => new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
+
+		/// <summary>
+		/// Converts streams to byte arrays and disposes all of them.
+		/// </summary>
+		private static async Task<IEnumerable<byte[]>> StreamsToBytesAndDisposeAsync(IEnumerable<Stream> streams, CancellationToken cancellationToken)
+		{
+			var remaining = new Queue<Stream>(streams);
+			var results = new List<byte[]>(remaining.Count);
+			try
+			{
+				while (remaining.Count > 0)
+				{
+					results.Add(await StreamToBytesAndDisposeAsync(remaining.Dequeue(), cancellationToken).ConfigureAwait(false));
+				}
+				return results;
+			}
+			finally
+			{
+				foreach (var stream in remaining)
+				{
+					stream.Dispose();
+				}
 			}
 		}
 	}

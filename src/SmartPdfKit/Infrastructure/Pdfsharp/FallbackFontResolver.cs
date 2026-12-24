@@ -1,112 +1,38 @@
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
-using System.Runtime.InteropServices;
 using PdfSharp.Fonts;
 
 namespace SmartPdfKit.Infrastructure.Pdfsharp
 {
 	/// <summary>
-	/// Fallback font resolver for PDFsharp Core. Finds system fonts on Windows and common Linux directories.
+	/// Font resolver for PDFsharp Core that uses the TrueType fonts installed on Windows, Linux and macOS.
+	/// If the requested family is not installed, a similar one is used instead (for example Liberation Sans for Arial).
 	/// </summary>
 	public class FallbackFontResolver : IFontResolver
 	{
-		private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _fontCache = new();
+		private static readonly ConcurrentDictionary<string, byte[]> _fontCache = new(StringComparer.Ordinal);
 
 		/// <inheritdoc/>
 		public FontResolverInfo? ResolveTypeface(string familyName, bool bold, bool italic)
 		{
-			string suffix = "";
-			if (bold && italic) suffix = "bi";
-			else if (bold) suffix = "bd";
-			else if (italic) suffix = "i";
-
-			string name = familyName.ToLowerInvariant();
-			if (name == "arial" || name == "helvetica" || name == "sans-serif")
-			{
-				return new FontResolverInfo($"arial{suffix}");
-			}
-
-			// Standard fallback
-			return new FontResolverInfo($"arial{suffix}");
+			var face = SystemFontIndex.Shared.Find(familyName, bold, italic);
+			return face == null
+				? null
+				: new FontResolverInfo(face.FilePath, bold && !face.IsBold, italic && !face.IsItalic);
 		}
 
 		/// <inheritdoc/>
 		public byte[]? GetFont(string faceName)
 		{
-			string cacheKey = faceName.ToLowerInvariant();
-			if (_fontCache.TryGetValue(cacheKey, out var cachedBytes))
+			if (_fontCache.TryGetValue(faceName, out var cached))
 			{
-				return cachedBytes;
+				return cached;
 			}
 
-			string fontFileName = faceName.ToLowerInvariant() switch
-			{
-				"arial" => "arial.ttf",
-				"arialbd" => "arialbd.ttf",
-				"ariali" => "ariali.ttf",
-				"arialbi" => "arialbi.ttf",
-				_ => "arial.ttf"
-			};
-
-			var paths = new List<string>();
-			if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-			{
-				paths.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", fontFileName));
-			}
-			else
-			{
-				// Linux common paths
-				paths.Add(Path.Combine("/usr/share/fonts/truetype/dejavu", fontFileName.Replace("arial", "DejaVuSans")));
-				paths.Add(Path.Combine("/usr/share/fonts/truetype/liberation", fontFileName.Replace("arial", "LiberationSans")));
-				paths.Add(Path.Combine("/usr/share/fonts/truetype/msttcorefonts", fontFileName));
-				paths.Add(Path.Combine("/usr/share/fonts", fontFileName));
-			}
-
-			foreach (var path in paths)
-			{
-				if (File.Exists(path))
-				{
-					try
-					{
-						byte[] bytes = File.ReadAllBytes(path);
-						_fontCache[cacheKey] = bytes;
-						return bytes;
-					}
-					catch
-					{
-						// Ignore and try next path
-					}
-				}
-			}
-
-			// Fallback: If no font is found on Linux, scan common dirs for ANY .ttf
-			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-			{
-				var fallbackDirs = new[] { "/usr/share/fonts", "/usr/local/share/fonts" };
-				foreach (var dir in fallbackDirs)
-				{
-					if (Directory.Exists(dir))
-					{
-						try
-						{
-							var files = Directory.GetFiles(dir, "*.ttf", SearchOption.AllDirectories);
-							if (files.Length > 0)
-							{
-								byte[] bytes = File.ReadAllBytes(files[0]);
-								_fontCache[cacheKey] = bytes;
-								return bytes;
-							}
-						}
-						catch
-						{
-							// Ignore
-						}
-					}
-				}
-			}
-
-			return null;
+			// ResolveTypeface uses the file path as the face name; anything else is treated as a family name.
+			string? path = File.Exists(faceName) ? faceName : SystemFontIndex.Shared.Find(faceName, false, false)?.FilePath;
+			return path == null ? null : _fontCache.GetOrAdd(faceName, _ => File.ReadAllBytes(path));
 		}
 	}
 }

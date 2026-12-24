@@ -13,6 +13,7 @@ namespace SmartPdfKit.Models
 		/// <summary>
 		/// Gets or sets the target page ranges. Only applicable when <see cref="Mode"/> is <see cref="SplitMode.SplitByRanges"/>.
 		/// Example: "1-3, 5, 8-10" or "1-5".
+		/// A range may end after the last page ("5-999" means from page 5 on), but must start inside the document.
 		/// </summary>
 		public string? Ranges { get; set; }
 

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SmartPdfKit.Infrastructure.Helpers;
 using SmartPdfKit.Interfaces;
 using SmartPdfKit.Models;
 
@@ -11,12 +13,19 @@ namespace SmartPdfKit.Builder
 	/// <summary>
 	/// A fluent builder API to queue and execute multiple PDF operations in sequence.
 	/// </summary>
+	/// <remarks>
+	/// Saving runs the queued operations and clears the queue. Operations queued afterwards continue from the saved result.
+	/// </remarks>
 	public class SmartPdfEditor : IDisposable
 	{
-		private Stream _currentStream;
+		private const int CopyBufferSize = 81920;
+
 		private readonly IPdfService _pdfService;
 		private readonly List<Func<Stream, CancellationToken, Task<Stream>>> _pipeline = new();
-		private readonly bool _ownsStream;
+
+		// The current document. Owned streams (opened files and private views of earlier results) are disposed by the editor.
+		private Stream _currentStream;
+		private bool _ownsStream;
 
 		private SmartPdfEditor(Stream sourceStream, IPdfService pdfService, bool ownsStream)
 		{
@@ -26,7 +35,7 @@ namespace SmartPdfKit.Builder
 		}
 
 		/// <summary>
-		/// Opens a PDF from a stream for fluent editing.
+		/// Opens a PDF from a stream for fluent editing. The caller keeps ownership of the stream.
 		/// </summary>
 		/// <param name="sourceStream">The PDF source stream.</param>
 		/// <param name="pdfService">The PDF service instance to execute operations.</param>
@@ -43,6 +52,7 @@ namespace SmartPdfKit.Builder
 		public static SmartPdfEditor Open(string filePath, IPdfService pdfService)
 		{
 			if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("File path cannot be empty.", nameof(filePath));
+			if (pdfService == null) throw new ArgumentNullException(nameof(pdfService));
 			var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
 			return new SmartPdfEditor(fileStream, pdfService, ownsStream: true);
 		}
@@ -72,7 +82,8 @@ namespace SmartPdfKit.Builder
 		public SmartPdfEditor RemovePages(IEnumerable<int> pageNumbers)
 		{
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
-			_pipeline.Add((stream, token) => _pdfService.RemovePagesAsync(stream, pageNumbers, token));
+			var pages = pageNumbers.ToArray();
+			_pipeline.Add((stream, token) => _pdfService.RemovePagesAsync(stream, pages, token));
 			return this;
 		}
 
@@ -96,7 +107,17 @@ namespace SmartPdfKit.Builder
 		}
 
 		/// <summary>
-		/// Queues an encryption/protection operation.
+		/// Queues a metadata update.
+		/// </summary>
+		public SmartPdfEditor SetMetadata(PdfMetadata metadata)
+		{
+			if (metadata == null) throw new ArgumentNullException(nameof(metadata));
+			_pipeline.Add((stream, token) => _pdfService.SetMetadataAsync(stream, metadata, null, token));
+			return this;
+		}
+
+		/// <summary>
+		/// Queues an encryption/protection operation. Queue it last, because other operations cannot open the protected result.
 		/// </summary>
 		public SmartPdfEditor Protect(ProtectionOptions options)
 		{
@@ -106,67 +127,89 @@ namespace SmartPdfKit.Builder
 		}
 
 		/// <summary>
+		/// Queues a decryption operation. Queue it first when the source PDF is protected.
+		/// </summary>
+		/// <param name="password">The owner password of the PDF.</param>
+		public SmartPdfEditor Unprotect(string password)
+		{
+			if (password == null) throw new ArgumentNullException(nameof(password));
+			_pipeline.Add((stream, token) => _pdfService.UnprotectAsync(stream, password, token));
+			return this;
+		}
+
+		/// <summary>
 		/// Queues a page extraction operation.
 		/// </summary>
 		public SmartPdfEditor ExtractPages(IEnumerable<int> pageNumbers)
 		{
 			if (pageNumbers == null) throw new ArgumentNullException(nameof(pageNumbers));
-			_pipeline.Add((stream, token) => _pdfService.ExtractPagesAsync(stream, pageNumbers, token));
+			var pages = pageNumbers.ToArray();
+			_pipeline.Add((stream, token) => _pdfService.ExtractPagesAsync(stream, pages, token));
 			return this;
 		}
 
 		/// <summary>
 		/// Executes the pipeline of operations and returns the resulting PDF stream.
+		/// The stream belongs to the caller and stays valid after the editor is disposed.
 		/// </summary>
 		public async Task<Stream> SaveAsync(CancellationToken cancellationToken = default)
 		{
-			Stream active = _currentStream;
-			try
-			{
-				foreach (var step in _pipeline)
-				{
-					Stream next;
-					try
-					{
-						next = await step(active, cancellationToken).ConfigureAwait(false);
-					}
-					catch
-					{
-						if (active != _currentStream)
-						{
-							active.Dispose();
-						}
-						throw;
-					}
+			var steps = _pipeline.ToArray();
+			_pipeline.Clear();
 
+			var active = _currentStream;
+			foreach (var step in steps)
+			{
+				Stream next;
+				try
+				{
+					next = await step(active, cancellationToken).ConfigureAwait(false);
+				}
+				finally
+				{
 					// Dispose intermediate streams to save memory
-					if (active != _currentStream)
+					if (!ReferenceEquals(active, _currentStream))
 					{
 						active.Dispose();
 					}
-					active = next;
 				}
-				_pipeline.Clear();
-				_currentStream = active;
+				active = next;
+			}
+
+			if (ReferenceEquals(active, _currentStream))
+			{
+				// Nothing was changed. The source is not the caller's to dispose, so hand out a copy.
+				if (active.CanSeek)
+				{
+					active.Position = 0;
+				}
+				var copy = new MemoryStream();
+				await active.CopyToAsync(copy, CopyBufferSize, cancellationToken).ConfigureAwait(false);
+				copy.Position = 0;
+				active = copy;
+			}
+
+			// Continue from a private view of the result, because the caller may dispose the returned stream at any time.
+			byte[] result = StreamHelpers.StreamToBytes(active, out int length);
+			ReplaceCurrentStream(new MemoryStream(result, 0, length, writable: false, publiclyVisible: true));
+			if (active.CanSeek)
+			{
+				active.Position = 0;
 				return active;
 			}
-			catch
-			{
-				_pipeline.Clear();
-				throw;
-			}
+			active.Dispose();
+			return new MemoryStream(result, 0, length, writable: false, publiclyVisible: true);
 		}
 
 		/// <summary>
-		/// Executes the pipeline of operations and writes the resulting PDF to a file path.
+		/// Executes the pipeline of operations and writes the resulting PDF to a file path, which may be the opened file.
 		/// </summary>
 		public async Task SaveAsync(string destinationPath, CancellationToken cancellationToken = default)
 		{
 			if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path cannot be empty.", nameof(destinationPath));
 
 			using var outputStream = await SaveAsync(cancellationToken).ConfigureAwait(false);
-			using var fileStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-			await outputStream.CopyToAsync(fileStream, 81920, cancellationToken).ConfigureAwait(false);
+			await StreamHelpers.WriteToFileAsync(outputStream, destinationPath, cancellationToken).ConfigureAwait(false);
 		}
 
 		/// <inheritdoc/>
@@ -174,9 +217,19 @@ namespace SmartPdfKit.Builder
 		{
 			if (_ownsStream)
 			{
-				_currentStream?.Dispose();
+				_currentStream.Dispose();
 			}
 			GC.SuppressFinalize(this);
+		}
+
+		private void ReplaceCurrentStream(Stream stream)
+		{
+			if (_ownsStream)
+			{
+				_currentStream.Dispose();
+			}
+			_currentStream = stream;
+			_ownsStream = true;
 		}
 	}
 }

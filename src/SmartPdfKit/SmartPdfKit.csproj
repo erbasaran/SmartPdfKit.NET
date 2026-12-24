@@ -1,23 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>netstandard2.0;net10.0;net11.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <AssemblyName>SmartPdfKit</AssemblyName>
     <PackageId>SmartPdfKit</PackageId>
-    <Version>1.0.2</Version>
-    <Description>High-performance PDF library for C# and .NET. Merge, split, rotate, crop, remove pages, edit metadata, add watermarks, encrypt/decrypt PDFs, apply password protection, perform Tesseract OCR, and reduce file size with advanced PDF compression and image optimization. Compatible with .NET Standard 2.0 and .NET 10.</Description>
+    <Version>1.1.0</Version>
+    <!-- Fails the build if the public API is no longer compatible with this published version -->
+    <PackageValidationBaselineVersion>1.0.2</PackageValidationBaselineVersion>
+    <Description>High-performance PDF library for C# and .NET. Merge, split, rotate, crop, remove pages, edit metadata, add watermarks, encrypt/decrypt PDFs, apply password protection, perform Tesseract OCR, and reduce file size with advanced PDF compression and image optimization. Compatible with .NET Standard 2.0, .NET 10 and .NET 11.</Description>
     <PackageTags>pdf,pdf-tools,pdf-toolkit,library,toolkit merge,split,compress,ocr,tesseract,fluent,crop,rotate,watermark,encryption,decrypt,metadata,image,extraction,pdfsharp</PackageTags>
+    <PackageReleaseNotes>See the "What's New in 1.1.0" section of the README for behaviour changes and fixes.</PackageReleaseNotes>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Docnet.Core" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="PDFsharp" />
+    <PackageReference Include="PDFtoImage" />
     <PackageReference Include="PdfPig" />
     <PackageReference Include="SkiaSharp" />
     <!-- Explicit security pin: overrides vulnerable System.Security.Cryptography.Pkcs 8.0.1 pulled by PDFsharp 6.2.4 for both NuGet and ProjectReference consumers -->

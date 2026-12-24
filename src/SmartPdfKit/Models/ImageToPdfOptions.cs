@@ -6,7 +6,7 @@ namespace SmartPdfKit.Models
 	public class ImageToPdfOptions
 	{
 		/// <summary>
-		/// Gets or sets the page margin in points (1 inch = 72 points). Default is 0.
+		/// Gets or sets the margin around the image in points (1 inch = 72 points). Default is 0.
 		/// </summary>
 		public double Margin { get; set; } = 0;
 

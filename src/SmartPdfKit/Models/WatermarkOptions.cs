@@ -32,6 +32,7 @@ namespace SmartPdfKit.Models
 
 		/// <summary>
 		/// Gets or sets the optional password for password-protected PDF files.
+		/// The owner password is required, and the resulting PDF is no longer encrypted.
 		/// </summary>
 		public string? Password { get; set; }
 	}
